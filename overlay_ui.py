@@ -1,367 +1,126 @@
-# Cherry - overlay_ui.py
-# OpenSky-style floating top bar + bottom-right confirm toast.
-
-import queue
-import threading
 import tkinter as tk
-
 import config
 
-try:
-    from ctypes import windll
-    _WINDOWS = True
-except Exception:
-    _WINDOWS = False
+class OverlayUI:
+    def __init__(self, command_queue, trigger_wake, stop_listening):
+        self.command_queue = command_queue
+        self.trigger_wake = trigger_wake
+        self.stop_listening = stop_listening
+        self.root = tk.Tk()
+        self.root.title("Cherry")
+        self.root.geometry("560x44+{}+48".format((self.root.winfo_screenwidth() - 560) // 2))
+        self.root.overrideredirect(True)
+        self.root.attributes("-topmost", True)
+        self.root.configure(bg=config.UI_BG, highlightthickness=1, highlightbackground=config.UI_BLUE)
+        
+        self._build_bar()
+        self.toast_window = None
+        self.decision_event = None
+        self.result_holder = None
 
-# ---------------------------------------------------------------------------
-# Look & feel
-# ---------------------------------------------------------------------------
-BAR_BG = "#141417"
-BAR_BORDER = "#2A2A30"
-BAR_FG = "#E4E4E7"
-BTN_BG = "#26262C"
-BTN_ACTIVE = "#3A3A42"
-TOAST_BG = "#1B1B21"
-TOAST_BORDER = "#2E2E36"
-TOAST_TITLE_FG = "#F59E0B"
-YES_BG, YES_FG = "#22C55E", "#0B0F0C"
-NO_BG, NO_FG = "#3F3F46", "#E4E4E7"
+    def _build_bar(self):
+        # Drag handle
+        self.drag_handle = tk.Label(self.root, text="⠿", bg=config.UI_BG, fg=config.UI_CYAN, font=("Segoe UI", 14))
+        self.drag_handle.pack(side=tk.LEFT, padx=8)
+        
+        # Status dot & text
+        self.status_dot = tk.Canvas(self.root, width=10, height=10, bg=config.UI_BG, highlightthickness=0)
+        self.status_dot.create_oval(2, 2, 8, 8, fill=config.UI_GREEN)
+        self.status_dot.pack(side=tk.LEFT, padx=(0, 4))
+        
+        self.status_text = tk.Label(self.root, text="Ready", bg=config.UI_BG, fg=config.UI_TEXT, font=("Segoe UI", 10))
+        self.status_text.pack(side=tk.LEFT)
+        
+        # Text input
+        self.entry = tk.Entry(self.root, bg=config.UI_SURFACE, fg=config.UI_TEXT, insertbackground=config.UI_CYAN,
+                              relief=tk.FLAT, font=("Segoe UI", 10), width=30)
+        self.entry.pack(side=tk.LEFT, padx=10)
+        self.entry.bind("<Return>", lambda e: self._submit_text())
+        
+        # Talk button
+        self.talk_btn = tk.Label(self.root, text="🎤", bg=config.UI_BG, fg=config.UI_TEXT, font=("Segoe UI", 14), cursor="hand2")
+        self.talk_btn.pack(side=tk.RIGHT, padx=8)
+        self.talk_btn.bind("<Button-1>", lambda e: self.trigger_wake())
+        
+        # Stop button
+        self.stop_btn = tk.Label(self.root, text="⏹", bg=config.UI_BG, fg=config.UI_AMBER, font=("Segoe UI", 14), cursor="hand2")
+        self.stop_btn.pack(side=tk.RIGHT, padx=8)
+        self.stop_btn.bind("<Button-1>", lambda e: self.stop_listening())
 
-STATUS_COLORS = {
-    "listening": "#22C55E",
-    "recording": "#06B6D4",
-    "acting": "#F59E0B",
-    "muted": "#71717A",
-    "stopped": "#52525B",
-}
-DEFAULT_STATUS_TEXT = {
-    "listening": "Cherry · Say 'Hey Cherry' or tap mic",
-    "recording": "Listening... speak your command",
-    "acting": "Working...",
-    "muted": "Mic Muted",
-    "stopped": "Stopped",
-}
+        # Dragging logic
+        self.drag_handle.bind("<ButtonPress-1>", self._start_drag)
+        self.drag_handle.bind("<B1-Motion>", self._do_drag)
+        self.status_text.bind("<ButtonPress-1>", self._start_drag)
+        self.status_text.bind("<B1-Motion>", self._do_drag)
 
-BAR_W = int(getattr(config, "OVERLAY_BAR_WIDTH", 390))
-BAR_H = 40  # Fix 3: Sleek, compact height
-BAR_Y = 48
-TOAST_W, TOAST_H = 360, 122
-TASKBAR_H = 48
+    def _start_drag(self, event):
+        self._drag_x = event.x
+        self._drag_y = event.y
 
-_state = {
-    "root": None, "bar": None, "dot": None, "dot_id": None, "label": None,
-    "q": queue.Queue(), "ready": False, "visible": True, "started": False,
-    "last_status": None, "toast": None, "start_x": 0, "start_y": 0,
-}
+    def _do_drag(self, event):
+        x = self.root.winfo_x() + event.x - self._drag_x
+        y = self.root.winfo_y() + event.y - self._drag_y
+        self.root.geometry(f"+{x}+{y}")
 
-def is_running() -> bool:
-    return bool(_state["ready"])
+    def _submit_text(self):
+        text = self.entry.get().strip()
+        if text:
+            self.command_queue.put(text)
+            self.entry.delete(0, tk.END)
 
-# Fix 3: Removed WS_EX_NOACTIVATE to allow mouse clicks on buttons
-def _make_noactivate(window) -> None:
-    pass
+    def set_status(self, text, color=config.UI_GREEN):
+        self.status_text.config(text=text)
+        self.status_dot.delete("all")
+        self.status_dot.create_oval(2, 2, 8, 8, fill=color)
 
-# ---------------------------------------------------------------------------
-# Top bar & Dragging
-# ---------------------------------------------------------------------------
-def _on_drag_start(event):
-    _state["start_x"] = event.x
-    _state["start_y"] = event.y
+    def show_confirmation_toast(self, message, decision_event, result_holder):
+        if self.toast_window:
+            self.toast_window.destroy()
+            
+        self.decision_event = decision_event
+        self.result_holder = result_holder
+        
+        self.toast_window = tk.Toplevel(self.root)
+        self.toast_window.overrideredirect(True)
+        self.toast_window.attributes("-topmost", True)
+        self.toast_window.configure(bg=config.UI_SURFACE, highlightthickness=1, highlightbackground=config.UI_BLUE)
+        
+        sw = self.root.winfo_screenwidth()
+        sh = self.root.winfo_screenheight()
+        self.toast_window.geometry(f"340x115+{sw-360}+{sh-160}")
+        
+        tk.Label(self.toast_window, text=message, bg=config.UI_SURFACE, fg=config.UI_TEXT, 
+                 font=("Segoe UI", 10), wraplength=300, justify="left").pack(pady=10)
+        
+        btn_frame = tk.Frame(self.toast_window, bg=config.UI_SURFACE)
+        btn_frame.pack(fill=tk.X, padx=10)
+        
+        tk.Button(btn_frame, text="✓ Yes, Proceed", bg=config.UI_GREEN, fg="white", relief=tk.FLAT, 
+                  font=("Segoe UI", 9, "bold"), command=self._toast_yes).pack(side=tk.LEFT, padx=5, fill=tk.X, expand=True)
+        tk.Button(btn_frame, text="✕ Cancel", bg=config.UI_AMBER, fg="white", relief=tk.FLAT, 
+                  font=("Segoe UI", 9, "bold"), command=self._toast_no).pack(side=tk.LEFT, padx=5, fill=tk.X, expand=True)
+                  
+        self.toast_window.bind("<Return>", lambda e: self._toast_yes())
+        self.toast_window.bind("<Escape>", lambda e: self._toast_no())
 
-def _on_drag_motion(event):
-    bar = _state.get("bar")
-    if bar is None:
-        return
-    x = bar.winfo_x() + (event.x - _state["start_x"])
-    y = bar.winfo_y() + (event.y - _state["start_y"])
-    x = max(0, min(x, bar.winfo_screenwidth() - BAR_W))
-    y = max(0, min(y, bar.winfo_screenheight() - BAR_H))
-    bar.geometry(f"+{x}+{y}")
+    def _toast_yes(self):
+        if self.result_holder is not None:
+            self.result_holder['result'] = True
+        if self.decision_event:
+            self.decision_event.set()
+        self._destroy_toast()
 
-def _make_pill(parent, text, x, font_size):
-    btn = tk.Label(parent, text=text, bg=BTN_BG, fg=BAR_FG,
-                   font=("Segoe UI", font_size), padx=7, pady=3, cursor="hand2")
-    btn.place(x=x, y=(BAR_H - 26) // 2)
-    btn.bind("<Enter>", lambda e: btn.config(bg=BTN_ACTIVE))
-    btn.bind("<Leave>", lambda e: btn.config(bg=BTN_BG))
-    return btn
+    def _toast_no(self):
+        if self.result_holder is not None:
+            self.result_holder['result'] = False
+        if self.decision_event:
+            self.decision_event.set()
+        self._destroy_toast()
 
-def _on_talk(_event=None) -> None:
-    try:
-        import voice
-        voice.TALK_REQUEST_EVENT.set()
-        print("[UI] Talk Now requested.")
-    except Exception:
-        pass
+    def _destroy_toast(self):
+        if self.toast_window:
+            self.toast_window.destroy()
+            self.toast_window = None
 
-def _on_stop(_event=None) -> None:
-    try:
-        import brain
-        brain.STOP_EVENT.set()
-        print("[UI] Stop requested - halting automation.")
-        set_status("stopped", "Stop requested...")
-    except Exception:
-        pass
-
-def _build_bar(root):
-    sw = root.winfo_screenwidth()
-    x = max(0, (sw - BAR_W) // 2)
-
-    bar = tk.Toplevel(root, bg=BAR_BORDER, highlightthickness=0)
-    bar.title("Cherry")
-    bar.overrideredirect(True)
-    bar.attributes("-topmost", True)
-    bar.geometry(f"{BAR_W}x{BAR_H}+{x}+{BAR_Y}")
-    bar.configure(bg=BAR_BORDER)
-    
-    inner = tk.Frame(bar, bg=BAR_BG, highlightthickness=0)
-    inner.place(x=1, y=1, width=BAR_W - 2, height=BAR_H - 2)
-
-    # Fix 3: Draggable via status label and dot
-    label = tk.Label(inner, text=DEFAULT_STATUS_TEXT["listening"], bg=BAR_BG,
-                     fg=BAR_FG, font=("Segoe UI", 10), anchor="w", cursor="size_all")
-    label.place(x=32, y=0, width=BAR_W - 32 - 92, height=BAR_H)
-    label.bind("<ButtonPress-1>", _on_drag_start)
-    label.bind("<B1-Motion>", _on_drag_motion)
-
-    dot = tk.Canvas(inner, width=12, height=12, bg=BAR_BG, highlightthickness=0, cursor="size_all")
-    dot_id = dot.create_oval(2, 2, 10, 10, fill=STATUS_COLORS["listening"], outline="")
-    dot.place(x=14, y=(BAR_H - 12) // 2)
-    dot.bind("<ButtonPress-1>", _on_drag_start)
-    dot.bind("<B1-Motion>", _on_drag_motion)
-
-    # Fix 3: Bind <Button-1> directly to Talk and Stop buttons for immediate trigger
-    mic = _make_pill(inner, "🎤", BAR_W - 88, 11)
-    mic.bind("<Button-1>", _on_talk)
-    
-    stop = _make_pill(inner, "⏹", BAR_W - 48, 10)
-    stop.bind("<Button-1>", _on_stop)
-
-    return bar, dot, dot_id, label
-
-def _apply_status(mode: str, text: str) -> None:
-    dot, dot_id, label = _state["dot"], _state["dot_id"], _state["label"]
-    if dot is None or label is None:
-        return
-    try:
-        color = STATUS_COLORS.get(mode, STATUS_COLORS["listening"])
-        dot.itemconfig(dot_id, fill=color, outline="")
-        label.config(text=text)
-        bar = _state.get("bar")
-        if bar is not None:
-            bar.attributes("-topmost", True)
-    except Exception:
-        pass
-
-def _toggle_bar() -> None:
-    bar = _state.get("bar")
-    if bar is None:
-        return
-    _state["visible"] = not _state["visible"]
-    try:
-        if _state["visible"]:
-            bar.deiconify()
-            bar.attributes("-topmost", True)
-        else:
-            bar.withdraw()
-    except Exception:
-        pass
-
-# ---------------------------------------------------------------------------
-# Confirmation toast
-# ---------------------------------------------------------------------------
-class ConfirmationToast:
-    def __init__(self, text: str, timeout_seconds: float):
-        self.text = text
-        self.timeout = float(timeout_seconds)
-        self.result = None
-        self.decided = threading.Event()
-        self._win = None
-
-    def wait(self, timeout: float = None) -> bool:
-        return self.decided.wait(timeout)
-
-    def close(self) -> None:
-        if is_running():
-            _state["q"].put(("toast_close", self))
-
-def _toast_decide(toast: ConfirmationToast, value) -> None:
-    if toast.decided.is_set():
-        return
-    toast.result = value
-    toast.decided.set()
-    _destroy_toast_window(toast)
-
-def _destroy_toast_window(toast: ConfirmationToast) -> None:
-    win = getattr(toast, "_win", None)
-    if win is not None:
-        try:
-            win.destroy()
-        except Exception:
-            pass
-        toast._win = None
-    if _state.get("toast") is toast:
-        _state["toast"] = None
-
-def _open_toast(toast: ConfirmationToast) -> None:
-    root = _state["root"]
-    if root is None:
-        return
-    old = _state.get("toast")
-    if old is not None and old is not toast:
-        _toast_decide(old, None)
-
-    sw = root.winfo_screenwidth()
-    sh = root.winfo_screenheight()
-    x = max(0, sw - TOAST_W - 24)
-    y = max(0, sh - TASKBAR_H - TOAST_H - 16)
-
-    win = tk.Toplevel(root, bg=TOAST_BORDER, highlightthickness=0)
-    win.title("Cherry confirmation")
-    win.overrideredirect(True)
-    win.attributes("-topmost", True)
-    win.geometry(f"{TOAST_W}x{TOAST_H}+{x}+{y}")
-    inner = tk.Frame(win, bg=TOAST_BG)
-    inner.place(x=1, y=1, width=TOAST_W - 2, height=TOAST_H - 2)
-
-    tk.Label(inner, text="CONFIRM ACTION", bg=TOAST_BG, fg=TOAST_TITLE_FG,
-             font=("Segoe UI", 8, "bold"), anchor="w"
-             ).place(x=14, y=8, width=TOAST_W - 28, height=16)
-    tk.Label(inner, text=toast.text, bg=TOAST_BG, fg=BAR_FG,
-             font=("Segoe UI", 10), anchor="w", wraplength=TOAST_W - 28,
-             justify="left").place(x=14, y=26, width=TOAST_W - 28, height=40)
-    tk.Label(inner, text="Say 'Yes' · press Enter · or click below",
-             bg=TOAST_BG, fg="#A1A1AA", font=("Segoe UI", 8), anchor="w"
-             ).place(x=14, y=66, width=TOAST_W - 28, height=16)
-
-    yes = tk.Label(inner, text="Yes / Proceed", bg=YES_BG, fg=YES_FG,
-                   font=("Segoe UI", 9, "bold"), padx=10, pady=4, cursor="hand2")
-    yes.place(x=14, y=88)
-    no = tk.Label(inner, text="No / Cancel", bg=NO_BG, fg=NO_FG,
-                  font=("Segoe UI", 9), padx=10, pady=4, cursor="hand2")
-    no.place(x=TOAST_W - 118, y=88)
-    yes.bind("<Button-1>", lambda e: _toast_decide(toast, "yes"))
-    no.bind("<Button-1>", lambda e: _toast_decide(toast, "no"))
-
-    toast._win = win
-    _state["toast"] = toast
-    root.after(int(toast.timeout * 1000), lambda: _toast_decide(toast, None))
-
-# ---------------------------------------------------------------------------
-# UI-thread queue pump
-# ---------------------------------------------------------------------------
-def _pump() -> None:
-    q = _state["q"]
-    try:
-        while True:
-            item = q.get_nowait()
-            kind = item[0]
-            if kind == "status":
-                _apply_status(item[1], item[2])
-            elif kind == "toast":
-                _open_toast(item[1])
-            elif kind == "toast_close":
-                _destroy_toast_window(item[1])
-            elif kind == "toggle":
-                _toggle_bar()
-            elif kind == "quit":
-                _teardown()
-                return
-    except queue.Empty:
-        pass
-    root = _state["root"]
-    if root is not None:
-        try:
-            root.after(50, _pump)
-        except Exception:
-            pass
-
-def _teardown() -> None:
-    _state["ready"] = False
-    toast = _state.get("toast")
-    if toast is not None:
-        try:
-            toast.decided.set()
-        except Exception:
-            pass
-    for key in ("bar", "root"):
-        obj = _state.get(key)
-        if obj is not None:
-            try:
-                obj.destroy()
-            except Exception:
-                pass
-    _state["bar"] = None
-    _state["root"] = None
-    _state["toast"] = None
-
-# ---------------------------------------------------------------------------
-# Public API
-# ---------------------------------------------------------------------------
-def set_status(mode: str, text: str = None) -> None:
-    mode = mode if mode in STATUS_COLORS else "listening"
-    if text is None:
-        text = DEFAULT_STATUS_TEXT.get(mode) or mode.capitalize()
-    key = (mode, text)
-    if _state["last_status"] == key:
-        return
-    _state["last_status"] = key
-
-    if _state["ready"]:
-        _state["q"].put(("status", mode, text))
-    try:
-        import tray
-        tray.set_state(mode)
-    except Exception:
-        pass
-
-def show_confirmation_toast(text: str, timeout_seconds: float = None):
-    if not _state["ready"]:
-        return None
-    timeout = float(timeout_seconds if timeout_seconds is not None
-                    else getattr(config, "CONFIRM_TIMEOUT_SECONDS", 7.0))
-    toast = ConfirmationToast(text, timeout)
-    _state["q"].put(("toast", toast))
-    return toast
-
-def toggle_visible() -> None:
-    if _state["ready"]:
-        _state["q"].put(("toggle",))
-
-def shutdown() -> None:
-    if _state["ready"]:
-        _state["q"].put(("quit",))
-
-def launch() -> None:
-    if _state["started"]:
-        return
-    _state["started"] = True
-    threading.Thread(target=_ui_main, name="cherry-overlay", daemon=True).start()
-
-def _ui_main() -> None:
-    try:
-        root = tk.Tk()
-    except Exception as exc:
-        print(f"[UI] Tk unavailable - running without overlay: {exc}")
-        return
-    root.withdraw()
-    try:
-        _state["root"] = root
-        bar, dot, dot_id, label = _build_bar(root)
-        _state["bar"] = bar
-        _state["dot"] = dot
-        _state["dot_id"] = dot_id
-        _state["label"] = label
-        _state["ready"] = True
-        _state["visible"] = True
-        if _state["last_status"]:
-            _apply_status(_state["last_status"][0], _state["last_status"][1])
-        root.after(50, _pump)
-        print("[UI] Floating top bar ready (never steals focus).")
-        root.mainloop()
-    except Exception as exc:
-        print(f"[UI] Overlay stopped: {exc}")
-    finally:
-        _state["ready"] = False
-        _state["root"] = None
-        _state["bar"] = None
+    def build_and_run(self):
+        self.root.mainloop()
