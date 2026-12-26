@@ -6,7 +6,6 @@ def setup():
     logger = logging.getLogger("Cherry")
     logger.setLevel(logging.DEBUG)
     
-    # 1MB x 3 rotating log file
     handler = RotatingFileHandler(
         r"D:\Cherry\cherry.log", 
         maxBytes=1048576, 
@@ -27,7 +26,6 @@ def setup():
         def flush(self):
             pass
 
-    # Redirect stdout/stderr to prevent pythonw.exe crashes
     sys.stdout = StreamToLogger(logger, logging.INFO)
     sys.stderr = StreamToLogger(logger, logging.ERROR)
     

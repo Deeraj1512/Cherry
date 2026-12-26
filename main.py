@@ -9,7 +9,6 @@ import subprocess
 import pystray
 from PIL import Image, ImageDraw
 
-# Ensure D:\Cherry is in path for direct top-level imports
 sys.path.insert(0, r"D:\Cherry")
 
 import config
@@ -18,14 +17,12 @@ import voice
 import fast_router
 import actions
 
-# Single-instance mutex
 import win32event
 import win32api
 mutex = win32event.CreateMutex(None, False, "CherryAgentMutex")
 if win32api.GetLastError() == 183:
     sys.exit(0)
 
-# Auto-start Ollama
 try:
     subprocess.Popen(["ollama", "serve"], creationflags=subprocess.CREATE_NO_WINDOW)
 except Exception:

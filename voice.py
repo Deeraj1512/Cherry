@@ -13,7 +13,6 @@ from faster_whisper import WhisperModel
 class VoiceEngine:
     def __init__(self, command_queue):
         self.command_queue = command_queue
-        # VRAM Budget Rule: Strictly CPU, int8
         self.model = WhisperModel(config.WHISPER_MODEL, device="cpu", compute_type="int8")
         self.model_lock = threading.Lock()
         self.is_listening = False
@@ -46,7 +45,6 @@ class VoiceEngine:
                                 )
                             text = " ".join([segment.text for segment in segments]).lower().strip()
                             
-                            # Filter hallucinations
                             hallucinations = ["see you in the next video", "thank you for watching", "subscribe"]
                             if any(h in text for h in hallucinations):
                                 continue

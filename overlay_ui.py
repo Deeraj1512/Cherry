@@ -19,11 +19,9 @@ class OverlayUI:
         self.result_holder = None
 
     def _build_bar(self):
-        # Drag handle
         self.drag_handle = tk.Label(self.root, text="⠿", bg=config.UI_BG, fg=config.UI_CYAN, font=("Segoe UI", 14))
         self.drag_handle.pack(side=tk.LEFT, padx=8)
         
-        # Status dot & text
         self.status_dot = tk.Canvas(self.root, width=10, height=10, bg=config.UI_BG, highlightthickness=0)
         self.status_dot.create_oval(2, 2, 8, 8, fill=config.UI_GREEN)
         self.status_dot.pack(side=tk.LEFT, padx=(0, 4))
@@ -31,23 +29,19 @@ class OverlayUI:
         self.status_text = tk.Label(self.root, text="Ready", bg=config.UI_BG, fg=config.UI_TEXT, font=("Segoe UI", 10))
         self.status_text.pack(side=tk.LEFT)
         
-        # Text input
         self.entry = tk.Entry(self.root, bg=config.UI_SURFACE, fg=config.UI_TEXT, insertbackground=config.UI_CYAN,
                               relief=tk.FLAT, font=("Segoe UI", 10), width=30)
         self.entry.pack(side=tk.LEFT, padx=10)
         self.entry.bind("<Return>", lambda e: self._submit_text())
         
-        # Talk button
         self.talk_btn = tk.Label(self.root, text="🎤", bg=config.UI_BG, fg=config.UI_TEXT, font=("Segoe UI", 14), cursor="hand2")
         self.talk_btn.pack(side=tk.RIGHT, padx=8)
         self.talk_btn.bind("<Button-1>", lambda e: self.trigger_wake())
         
-        # Stop button
         self.stop_btn = tk.Label(self.root, text="⏹", bg=config.UI_BG, fg=config.UI_AMBER, font=("Segoe UI", 14), cursor="hand2")
         self.stop_btn.pack(side=tk.RIGHT, padx=8)
         self.stop_btn.bind("<Button-1>", lambda e: self.stop_listening())
 
-        # Dragging logic
         self.drag_handle.bind("<ButtonPress-1>", self._start_drag)
         self.drag_handle.bind("<B1-Motion>", self._do_drag)
         self.status_text.bind("<ButtonPress-1>", self._start_drag)
