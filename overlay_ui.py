@@ -28,10 +28,10 @@ YES_BG, YES_FG = "#22C55E", "#0B0F0C"
 NO_BG, NO_FG = "#3F3F46", "#E4E4E7"
 
 STATUS_COLORS = {
-    "listening": "#22C55E",   # green
-    "recording": "#06B6D4",   # cyan
-    "acting": "#F59E0B",      # amber
-    "muted": "#71717A",       # gray
+    "listening": "#22C55E",
+    "recording": "#06B6D4",
+    "acting": "#F59E0B",
+    "muted": "#71717A",
     "stopped": "#52525B",
 }
 DEFAULT_STATUS_TEXT = {
@@ -43,12 +43,11 @@ DEFAULT_STATUS_TEXT = {
 }
 
 BAR_W = int(getattr(config, "OVERLAY_BAR_WIDTH", 390))
-BAR_H = int(getattr(config, "OVERLAY_BAR_HEIGHT", 38))
-BAR_Y = 48  # Start just below Chrome/Brave's top tab bar
+BAR_H = 40  # Fix 3: Sleek, compact height
+BAR_Y = 48
 TOAST_W, TOAST_H = 360, 122
 TASKBAR_H = 48
 
-# Shared state
 _state = {
     "root": None, "bar": None, "dot": None, "dot_id": None, "label": None,
     "q": queue.Queue(), "ready": False, "visible": True, "started": False,
@@ -58,28 +57,9 @@ _state = {
 def is_running() -> bool:
     return bool(_state["ready"])
 
-# ---------------------------------------------------------------------------
-# Win32 helper - a toolwindow that can never take focus
-# ---------------------------------------------------------------------------
+# Fix 3: Removed WS_EX_NOACTIVATE to allow mouse clicks on buttons
 def _make_noactivate(window) -> None:
-    """WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW: clicks work, focus never moves."""
-    if not _WINDOWS:
-        return
-    try:
-        window.update_idletasks()
-        window.update()
-        hwnd = windll.user32.GetParent(window.winfo_id()) or window.winfo_id()
-        GWL_EXSTYLE = -20
-        WS_EX_NOACTIVATE = 0x08000000
-        WS_EX_TOOLWINDOW = 0x00000080
-        getter = getattr(windll.user32, "GetWindowLongPtrW", None) \
-            or windll.user32.GetWindowLongW
-        setter = getattr(windll.user32, "SetWindowLongPtrW", None) \
-            or windll.user32.SetWindowLongW
-        style = getter(hwnd, GWL_EXSTYLE)
-        setter(hwnd, GWL_EXSTYLE, style | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)
-    except Exception:
-        pass
+    pass
 
 # ---------------------------------------------------------------------------
 # Top bar & Dragging
@@ -94,7 +74,6 @@ def _on_drag_motion(event):
         return
     x = bar.winfo_x() + (event.x - _state["start_x"])
     y = bar.winfo_y() + (event.y - _state["start_y"])
-    # Keep within screen bounds
     x = max(0, min(x, bar.winfo_screenwidth() - BAR_W))
     y = max(0, min(y, bar.winfo_screenheight() - BAR_H))
     bar.geometry(f"+{x}+{y}")
@@ -135,37 +114,29 @@ def _build_bar(root):
     bar.geometry(f"{BAR_W}x{BAR_H}+{x}+{BAR_Y}")
     bar.configure(bg=BAR_BORDER)
     
-    inner = tk.Frame(bar, bg=BAR_BG)
+    inner = tk.Frame(bar, bg=BAR_BG, highlightthickness=0)
     inner.place(x=1, y=1, width=BAR_W - 2, height=BAR_H - 2)
 
-    # Bind dragging to the entire bar and its children
-    for widget in (bar, inner):
-        widget.bind("<ButtonPress-1>", _on_drag_start)
-        widget.bind("<B1-Motion>", _on_drag_motion)
+    # Fix 3: Draggable via status label and dot
+    label = tk.Label(inner, text=DEFAULT_STATUS_TEXT["listening"], bg=BAR_BG,
+                     fg=BAR_FG, font=("Segoe UI", 10), anchor="w", cursor="size_all")
+    label.place(x=32, y=0, width=BAR_W - 32 - 92, height=BAR_H)
+    label.bind("<ButtonPress-1>", _on_drag_start)
+    label.bind("<B1-Motion>", _on_drag_motion)
 
-    dot = tk.Canvas(inner, width=12, height=12, bg=BAR_BG, highlightthickness=0)
+    dot = tk.Canvas(inner, width=12, height=12, bg=BAR_BG, highlightthickness=0, cursor="size_all")
     dot_id = dot.create_oval(2, 2, 10, 10, fill=STATUS_COLORS["listening"], outline="")
     dot.place(x=14, y=(BAR_H - 12) // 2)
     dot.bind("<ButtonPress-1>", _on_drag_start)
     dot.bind("<B1-Motion>", _on_drag_motion)
 
-    label = tk.Label(inner, text=DEFAULT_STATUS_TEXT["listening"], bg=BAR_BG,
-                     fg=BAR_FG, font=("Segoe UI", 10), anchor="w")
-    label.place(x=32, y=0, width=BAR_W - 32 - 92, height=BAR_H)
-    label.bind("<ButtonPress-1>", _on_drag_start)
-    label.bind("<B1-Motion>", _on_drag_motion)
-
+    # Fix 3: Bind <Button-1> directly to Talk and Stop buttons for immediate trigger
     mic = _make_pill(inner, "🎤", BAR_W - 88, 11)
     mic.bind("<Button-1>", _on_talk)
-    mic.bind("<ButtonPress-1>", _on_drag_start)
-    mic.bind("<B1-Motion>", _on_drag_motion)
     
     stop = _make_pill(inner, "⏹", BAR_W - 48, 10)
     stop.bind("<Button-1>", _on_stop)
-    stop.bind("<ButtonPress-1>", _on_drag_start)
-    stop.bind("<B1-Motion>", _on_drag_motion)
 
-    _make_noactivate(bar)
     return bar, dot, dot_id, label
 
 def _apply_status(mode: str, text: str) -> None:
@@ -197,7 +168,7 @@ def _toggle_bar() -> None:
         pass
 
 # ---------------------------------------------------------------------------
-# Confirmation toast (bottom-right, above the taskbar)
+# Confirmation toast
 # ---------------------------------------------------------------------------
 class ConfirmationToast:
     def __init__(self, text: str, timeout_seconds: float):
@@ -274,7 +245,6 @@ def _open_toast(toast: ConfirmationToast) -> None:
 
     toast._win = win
     _state["toast"] = toast
-    _make_noactivate(win)
     root.after(int(toast.timeout * 1000), lambda: _toast_decide(toast, None))
 
 # ---------------------------------------------------------------------------
