@@ -284,15 +284,13 @@ def inspect_screen_elements(max_elements: int = 150) -> list:
         except Exception as exc:
             log.debug("[SCREEN] OCR merge skipped: %s", exc)
 
-    # Sort top-to-bottom, left-to-right
     raw.sort(key=lambda e: (e["y"], e["x"]))
     
-    # Assign Row and Col based on Y coordinate proximity
     elements_with_grid = []
     current_row = 1
     current_col = 1
     last_y = -9999
-    row_threshold = 30  # pixels tolerance for "same row"
+    row_threshold = 30
 
     for e in raw:
         if abs(e["y"] - last_y) > row_threshold:
@@ -347,7 +345,6 @@ def _match_element(target: str, elements: list):
             return elements[index], elements[index]["number"]
         return None, None
 
-    # Parse grid descriptions: "row 3 col 2" or "3rd row 2nd song"
     row_match = re.search(r"(?:row\s+(\d+)|(\d+)(?:st|nd|rd|th)\s+row)", low_target)
     col_match = re.search(r"(?:col(?:umn)?\s+(\d+)|(\d+)(?:st|nd|rd|th)\s+(?:song|item|link|element|result|video|button))", low_target)
     
@@ -494,7 +491,12 @@ def type_text(text: str, press_enter: bool = False,
         low_expected = (expected_in_window or "").lower()
         title = _active_window_title().lower()
         is_calculator = "calculator" in low_expected or "calculator" in title
-        if not is_calculator:
+        
+        # Fix 2: Only ask confirmation for messaging/email/login contexts
+        messaging_keywords = ("whatsapp", "telegram", "discord", "slack", "gmail", "outlook", "mail", "sign in", "log in")
+        is_messaging = any(kw in low_expected or kw in title for kw in messaging_keywords)
+        
+        if not is_calculator and is_messaging:
             if not safety.request_voice_confirmation("send this message", whisper_model):
                 return "Okay, I did not send it."
         try:
