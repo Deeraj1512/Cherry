@@ -1,38 +1,5 @@
-"""
-Cherry - overlay_ui.py
-
-OpenSky-style Floating Top Dynamic Bar + Bottom-Right Confirmation Toast.
-Pure tkinter (built into Python 3.12) - zero new dependencies.
-
-TOP BAR
-- 480x46 borderless pill centered at the top of the primary monitor, dark
-  #141417 background with a subtle #2A2A30 border, always-on-top.
-- WS_EX_NOACTIVATE + WS_EX_TOOLWINDOW: clicks land on the pills but the bar
-  NEVER steals keyboard/mouse focus from Chrome, WhatsApp or Calculator.
-- Live colored status dot + crisp status text:
-    listening -> green #22C55E  "Cherry · Say 'Hey Cherry' or tap mic"
-    recording -> cyan  #06B6D4  "Listening... speak your command"
-    acting    -> amber #F59E0B  "Heard: <command>" -> "Acting: <tool>..."
-    muted     -> gray  #71717A  "Mic Muted"
-- Two compact clickable pill buttons:
-    mic -> records a command immediately (voice.TALK_REQUEST_EVENT)
-    stop-> halts mouse/keyboard automation mid-task (brain.STOP_EVENT)
-
-TOAST
-- Bottom-right popup above the Windows taskbar for final commit actions
-  (Send / Download / Install / Save / Delete / Submit / Log in) with
-  clickable [Yes / Proceed] and [No / Cancel] buttons, synced with the
-  7-second voice 'Yes' / Enter listener in safety.request_voice_confirmation.
-
-THREADING
-- main.py owns the tray on the MAIN thread; this module runs tkinter on its
-  own daemon UI thread (overlay_ui.launch()). Worker threads (voice, brain,
-  safety, tray) talk to the UI thread only through a queue, so every public
-  helper is thread-safe and never raises - Cherry keeps working even when
-  the overlay cannot start.
-- The system tray icon (tray.py) is kept in sync: every status change is
-  mirrored into tray.set_state().
-"""
+# Cherry - overlay_ui.py
+# OpenSky-style floating top bar + bottom-right confirm toast.
 
 import queue
 import threading
@@ -75,28 +42,25 @@ DEFAULT_STATUS_TEXT = {
     "stopped": "Stopped",
 }
 
-BAR_W = int(getattr(config, "OVERLAY_BAR_WIDTH", 480))
-BAR_H = int(getattr(config, "OVERLAY_BAR_HEIGHT", 46))
-BAR_Y = 8
+BAR_W = int(getattr(config, "OVERLAY_BAR_WIDTH", 390))
+BAR_H = int(getattr(config, "OVERLAY_BAR_HEIGHT", 38))
+BAR_Y = 48  # Start just below Chrome/Brave's top tab bar
 TOAST_W, TOAST_H = 360, 122
 TASKBAR_H = 48
 
-# Shared state (mutations guarded / queue-marshalled; reads are GIL-safe)
+# Shared state
 _state = {
     "root": None, "bar": None, "dot": None, "dot_id": None, "label": None,
     "q": queue.Queue(), "ready": False, "visible": True, "started": False,
-    "last_status": None, "toast": None,
+    "last_status": None, "toast": None, "start_x": 0, "start_y": 0,
 }
-
 
 def is_running() -> bool:
     return bool(_state["ready"])
 
-
 # ---------------------------------------------------------------------------
 # Win32 helper - a toolwindow that can never take focus
 # ---------------------------------------------------------------------------
-
 def _make_noactivate(window) -> None:
     """WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW: clicks work, focus never moves."""
     if not _WINDOWS:
@@ -117,10 +81,23 @@ def _make_noactivate(window) -> None:
     except Exception:
         pass
 
+# ---------------------------------------------------------------------------
+# Top bar & Dragging
+# ---------------------------------------------------------------------------
+def _on_drag_start(event):
+    _state["start_x"] = event.x
+    _state["start_y"] = event.y
 
-# ---------------------------------------------------------------------------
-# Top bar
-# ---------------------------------------------------------------------------
+def _on_drag_motion(event):
+    bar = _state.get("bar")
+    if bar is None:
+        return
+    x = bar.winfo_x() + (event.x - _state["start_x"])
+    y = bar.winfo_y() + (event.y - _state["start_y"])
+    # Keep within screen bounds
+    x = max(0, min(x, bar.winfo_screenwidth() - BAR_W))
+    y = max(0, min(y, bar.winfo_screenheight() - BAR_H))
+    bar.geometry(f"+{x}+{y}")
 
 def _make_pill(parent, text, x, font_size):
     btn = tk.Label(parent, text=text, bg=BTN_BG, fg=BAR_FG,
@@ -130,9 +107,7 @@ def _make_pill(parent, text, x, font_size):
     btn.bind("<Leave>", lambda e: btn.config(bg=BTN_BG))
     return btn
 
-
 def _on_talk(_event=None) -> None:
-    """Mic pill clicked -> record a command immediately (no keyboard needed)."""
     try:
         import voice
         voice.TALK_REQUEST_EVENT.set()
@@ -140,17 +115,14 @@ def _on_talk(_event=None) -> None:
     except Exception:
         pass
 
-
 def _on_stop(_event=None) -> None:
-    """Stop pill clicked -> halt mouse/keyboard automation mid-task."""
     try:
         import brain
-        brain.STOP_EVENT.set()          # P-08: same flag every long tool checks
+        brain.STOP_EVENT.set()
         print("[UI] Stop requested - halting automation.")
         set_status("stopped", "Stop requested...")
     except Exception:
         pass
-
 
 def _build_bar(root):
     sw = root.winfo_screenwidth()
@@ -161,27 +133,40 @@ def _build_bar(root):
     bar.overrideredirect(True)
     bar.attributes("-topmost", True)
     bar.geometry(f"{BAR_W}x{BAR_H}+{x}+{BAR_Y}")
-    bar.configure(bg=BAR_BORDER)            # 1px border frame
+    bar.configure(bg=BAR_BORDER)
+    
     inner = tk.Frame(bar, bg=BAR_BG)
     inner.place(x=1, y=1, width=BAR_W - 2, height=BAR_H - 2)
 
+    # Bind dragging to the entire bar and its children
+    for widget in (bar, inner):
+        widget.bind("<ButtonPress-1>", _on_drag_start)
+        widget.bind("<B1-Motion>", _on_drag_motion)
+
     dot = tk.Canvas(inner, width=12, height=12, bg=BAR_BG, highlightthickness=0)
-    dot_id = dot.create_oval(2, 2, 10, 10, fill=STATUS_COLORS["listening"],
-                             outline="")
+    dot_id = dot.create_oval(2, 2, 10, 10, fill=STATUS_COLORS["listening"], outline="")
     dot.place(x=14, y=(BAR_H - 12) // 2)
+    dot.bind("<ButtonPress-1>", _on_drag_start)
+    dot.bind("<B1-Motion>", _on_drag_motion)
 
     label = tk.Label(inner, text=DEFAULT_STATUS_TEXT["listening"], bg=BAR_BG,
                      fg=BAR_FG, font=("Segoe UI", 10), anchor="w")
     label.place(x=32, y=0, width=BAR_W - 32 - 92, height=BAR_H)
+    label.bind("<ButtonPress-1>", _on_drag_start)
+    label.bind("<B1-Motion>", _on_drag_motion)
 
-    mic = _make_pill(inner, "🎤", BAR_W - 88, 11)   # Talk Now
+    mic = _make_pill(inner, "🎤", BAR_W - 88, 11)
     mic.bind("<Button-1>", _on_talk)
-    stop = _make_pill(inner, "⏹", BAR_W - 48, 10)   # Stop
+    mic.bind("<ButtonPress-1>", _on_drag_start)
+    mic.bind("<B1-Motion>", _on_drag_motion)
+    
+    stop = _make_pill(inner, "⏹", BAR_W - 48, 10)
     stop.bind("<Button-1>", _on_stop)
+    stop.bind("<ButtonPress-1>", _on_drag_start)
+    stop.bind("<B1-Motion>", _on_drag_motion)
 
     _make_noactivate(bar)
     return bar, dot, dot_id, label
-
 
 def _apply_status(mode: str, text: str) -> None:
     dot, dot_id, label = _state["dot"], _state["dot_id"], _state["label"]
@@ -197,7 +182,6 @@ def _apply_status(mode: str, text: str) -> None:
     except Exception:
         pass
 
-
 def _toggle_bar() -> None:
     bar = _state.get("bar")
     if bar is None:
@@ -212,15 +196,10 @@ def _toggle_bar() -> None:
     except Exception:
         pass
 
-
 # ---------------------------------------------------------------------------
 # Confirmation toast (bottom-right, above the taskbar)
 # ---------------------------------------------------------------------------
-
 class ConfirmationToast:
-    """Thread-safe handle for one toast. Worker threads wait on `.decided`
-    and read `.result` ("yes" / "no" / None = timed out)."""
-
     def __init__(self, text: str, timeout_seconds: float):
         self.text = text
         self.timeout = float(timeout_seconds)
@@ -235,15 +214,12 @@ class ConfirmationToast:
         if is_running():
             _state["q"].put(("toast_close", self))
 
-
 def _toast_decide(toast: ConfirmationToast, value) -> None:
-    """UI thread only: button click or auto-timeout."""
     if toast.decided.is_set():
         return
     toast.result = value
     toast.decided.set()
     _destroy_toast_window(toast)
-
 
 def _destroy_toast_window(toast: ConfirmationToast) -> None:
     win = getattr(toast, "_win", None)
@@ -256,7 +232,6 @@ def _destroy_toast_window(toast: ConfirmationToast) -> None:
     if _state.get("toast") is toast:
         _state["toast"] = None
 
-
 def _open_toast(toast: ConfirmationToast) -> None:
     root = _state["root"]
     if root is None:
@@ -268,7 +243,7 @@ def _open_toast(toast: ConfirmationToast) -> None:
     sw = root.winfo_screenwidth()
     sh = root.winfo_screenheight()
     x = max(0, sw - TOAST_W - 24)
-    y = max(0, sh - TASKBAR_H - TOAST_H - 16)     # above the Windows taskbar
+    y = max(0, sh - TASKBAR_H - TOAST_H - 16)
 
     win = tk.Toplevel(root, bg=TOAST_BORDER, highlightthickness=0)
     win.title("Cherry confirmation")
@@ -299,14 +274,12 @@ def _open_toast(toast: ConfirmationToast) -> None:
 
     toast._win = win
     _state["toast"] = toast
-    _make_noactivate(win)                          # never steal focus either
+    _make_noactivate(win)
     root.after(int(toast.timeout * 1000), lambda: _toast_decide(toast, None))
-
 
 # ---------------------------------------------------------------------------
 # UI-thread queue pump
 # ---------------------------------------------------------------------------
-
 def _pump() -> None:
     q = _state["q"]
     try:
@@ -333,13 +306,12 @@ def _pump() -> None:
         except Exception:
             pass
 
-
 def _teardown() -> None:
     _state["ready"] = False
     toast = _state.get("toast")
     if toast is not None:
         try:
-            toast.decided.set()        # unblock any worker waiting on it
+            toast.decided.set()
         except Exception:
             pass
     for key in ("bar", "root"):
@@ -353,16 +325,10 @@ def _teardown() -> None:
     _state["root"] = None
     _state["toast"] = None
 
-
 # ---------------------------------------------------------------------------
-# Public API (thread-safe, never raise)
+# Public API
 # ---------------------------------------------------------------------------
-
 def set_status(mode: str, text: str = None) -> None:
-    """Update the top bar (and mirror into the tray icon).
-
-    mode: listening / recording / acting / muted / stopped.
-    Deduplicated, so calling it every 0.1 s from the listener is cheap."""
     mode = mode if mode in STATUS_COLORS else "listening"
     if text is None:
         text = DEFAULT_STATUS_TEXT.get(mode) or mode.capitalize()
@@ -373,18 +339,13 @@ def set_status(mode: str, text: str = None) -> None:
 
     if _state["ready"]:
         _state["q"].put(("status", mode, text))
-
-    # Keep the system tray icon synced with the top bar (best effort).
     try:
         import tray
         tray.set_state(mode)
     except Exception:
         pass
 
-
 def show_confirmation_toast(text: str, timeout_seconds: float = None):
-    """Bottom-right toast; returns a ConfirmationToast handle (or None when
-    the overlay is not running - voice/Enter confirmation still works)."""
     if not _state["ready"]:
         return None
     timeout = float(timeout_seconds if timeout_seconds is not None
@@ -393,28 +354,19 @@ def show_confirmation_toast(text: str, timeout_seconds: float = None):
     _state["q"].put(("toast", toast))
     return toast
 
-
 def toggle_visible() -> None:
-    """Show/Hide the top bar (tray menu item)."""
     if _state["ready"]:
         _state["q"].put(("toggle",))
 
-
 def shutdown() -> None:
-    """Ask the UI thread to close everything (thread-safe, idempotent)."""
     if _state["ready"]:
         _state["q"].put(("quit",))
 
-
 def launch() -> None:
-    """Start the overlay on its own daemon UI thread (idempotent).
-
-    The MAIN thread stays with the tray icon (pystray requirement)."""
     if _state["started"]:
         return
     _state["started"] = True
     threading.Thread(target=_ui_main, name="cherry-overlay", daemon=True).start()
-
 
 def _ui_main() -> None:
     try:
@@ -422,7 +374,7 @@ def _ui_main() -> None:
     except Exception as exc:
         print(f"[UI] Tk unavailable - running without overlay: {exc}")
         return
-    root.withdraw()     # the root itself stays hidden; bar/toasts are Toplevels
+    root.withdraw()
     try:
         _state["root"] = root
         bar, dot, dot_id, label = _build_bar(root)
