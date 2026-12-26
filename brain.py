@@ -13,6 +13,7 @@ import ollama
 import config
 import overlay_ui
 import safety
+import voice
 from tools import TOOLS, execute_tool
 from tools import app_tools
 
@@ -189,12 +190,6 @@ def _literal(token: str):
         return token.strip("`\"' ")
 
 def _parse_text_tool_call(content: str):
-    """Parse plain-text tool calls like open_website("youtube"),
-    play_youtube("kesariya"), click_element("Search"),
-    type_text("156*148", press_enter=True, expected_in_window="Calculator"),
-    or even bare tool names like "get_screen_elements".
-
-    Returns (name, args) when the text really is a tool call, else None."""
     text = (content or "").strip()
     if not text:
         return None
@@ -202,7 +197,6 @@ def _parse_text_tool_call(content: str):
     text = _FENCE_RE.sub("", text).strip()
     text = _PREFIX_RE.sub("", text).strip()
 
-    # 1. Check for tool_name(...) pattern
     match = _TEXT_CALL_RE.match(text)
     if not match:
         match = _CALL_ANYWHERE_RE.search(text)
@@ -232,7 +226,6 @@ def _parse_text_tool_call(content: str):
                     return None
             return name, args
 
-    # 2. Check for bare tool name (e.g., "get_screen_elements")
     clean_text = re.sub(r"[^\w\s]", "", text).strip().lower()
     if clean_text in _KNOWN_TOOLS:
         return clean_text, {}
@@ -240,33 +233,16 @@ def _parse_text_tool_call(content: str):
     return None
 
 def _sanitize_reply(text: str) -> str:
-    """Never speak raw function names, code, STEP BUDGET, or tool-call syntax out loud."""
     reply = (text or "").strip()
     if not reply:
         return ""
-    
-    # If it's purely a tool call, return empty string (it was executed, not spoken)
     if _parse_text_tool_call(reply):
         return ""
-    
-    # Strip out markdown code blocks entirely
-    reply = re.sub(r"```[\s\S]*?```", "", reply).strip()
-    if not reply:
-        return ""
-    
-    # Strip out common LLM artifacts and tool hints
     if _REPLY_TOOL_HINT_RE.search(reply):
         return ""
-        
-    # Strip out "STEP BUDGET" or similar meta-instructions
-    if re.search(r"\b(step budget|system prompt|output format|hard rules|you are cherry)\b", reply, re.IGNORECASE):
+    # Fix 1: Strip "Think silently." so Cherry never speaks it out loud
+    if re.sub(r"[^\w\s]", "", reply).lower() == "think silently":
         return ""
-        
-    # If the reply is just a bare tool name, suppress it
-    clean_reply = re.sub(r"[^\w\s]", "", reply).strip().lower()
-    if clean_reply in _KNOWN_TOOLS:
-        return ""
-        
     return reply
 
 # ---------------------------------------------------------------------------
@@ -412,6 +388,11 @@ def run_agent_turn(command: str, whisper_model) -> str:
             except Exception as exc:
                 result = f"{name} failed: {exc}"
             log.info("[AGENT] Result: %s", result)
+
+            # Fix 1: Stop play_youtube / media_control from continuing to Step 2
+            if name in ("play_youtube", "media_control") and not any(result.lower().startswith(x) for x in ("error", "blocked", "failed", "refused", "sorry", "could not")):
+                final_reply = result
+                break
 
         if loop_nudged:
             continue
