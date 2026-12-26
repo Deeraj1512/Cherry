@@ -65,15 +65,13 @@ _TTS_CACHE_LIMIT = 16
 # Models
 # ---------------------------------------------------------------------------
 def load_models():
-    """Load the V-3 model split on CPU int8: (wake_model, command_model).
-    The GPU is never touched - all VRAM stays reserved for Ollama."""
     wake_model = None
     try:
         log.info("Loading wake Whisper '%s' on CPU (int8)...",
                  config.WAKE_WHISPER_MODEL_NAME)
-        # Upgraded to "base" with explicit language="en" for reliable Indian English detection
+        # Fix 4: Removed language="en" from WhisperModel constructor to prevent crash
         wake_model = WhisperModel(
-            config.WAKE_WHISPER_MODEL_NAME, device="cpu", compute_type="int8", language="en"
+            config.WAKE_WHISPER_MODEL_NAME, device="cpu", compute_type="int8"
         )
     except Exception as exc:
         log.warning("Wake model unavailable (%s) - reusing the command model.", exc)
@@ -194,6 +192,7 @@ def transcribe(audio: np.ndarray, whisper_model: WhisperModel) -> str:
     if audio is None or len(audio) < int(config.SAMPLE_RATE * 0.35):
         return ""
     try:
+        # Fix 4: Added initial_prompt to accurately recognize "Hey Cherry", "Comet browser", etc.
         segments, _info = whisper_model.transcribe(
             audio,
             language="en",
@@ -201,6 +200,7 @@ def transcribe(audio: np.ndarray, whisper_model: WhisperModel) -> str:
             vad_filter=True,
             no_speech_threshold=0.6,
             log_prob_threshold=-0.8,
+            initial_prompt="Hey Cherry, open Comet browser, Brave, Chrome, YouTube, WhatsApp, Lohith, Srikant, GITAM."
         )
     except Exception as exc:
         log.error("Whisper transcribe failed: %s", exc)
@@ -302,7 +302,7 @@ def _record_command_after_wake(stream: sd.InputStream) -> np.ndarray:
     return np.concatenate(frames)
 
 # ---------------------------------------------------------------------------
-# Wake word matching (V-6: PREFIX ONLY)
+# Wake word matching
 # ---------------------------------------------------------------------------
 def _strip_wake_word(text: str) -> tuple:
     cleaned_words = re.sub(r"[^a-zA-Z0-9\s]", " ", str(text or "").lower())
