@@ -122,7 +122,9 @@ def click_target(target, ui, voice_engine):
                 pyautogui.click(rect.mid_point())
                 return
 
-def type_text_smart(text, press_enter=False, ui, voice_engine):
+# ✅ FIXED: Reordered parameters so non-default arguments (ui, voice_engine) 
+# come BEFORE the default argument (press_enter=False)
+def type_text_smart(text, ui, voice_engine, press_enter=False):
     active_title = gw.getActiveWindow().title.lower() if gw.getActiveWindow() else ""
     risky_apps = ["whatsapp", "telegram", "discord", "gmail", "outlook", "sign in", "log in"]
     
@@ -130,6 +132,6 @@ def type_text_smart(text, press_enter=False, ui, voice_engine):
         if not request_confirmation(f"Type and send: {text}", ui, voice_engine):
             return
             
-    pyautogui.write(text, interval=0.05) # Fixed from 0.45
+    pyautogui.write(text, interval=0.05)
     if press_enter:
         pyautogui.press('enter')
